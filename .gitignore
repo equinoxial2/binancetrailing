@@ -3,3 +3,4 @@ venv/
 .vscode-server/
 .cache/
 __pycache__/
+.ssh/

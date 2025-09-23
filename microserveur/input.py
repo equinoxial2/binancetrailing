@@ -1,5 +1,5 @@
-from command_parser import CommandParsingError, parse_trade_command
-from main import attendre_commande
+from microserveur._command_parser import CommandParsingError, parse_trade_command
+from microserveur._main import attendre_commande
 
 
 def main() -> None:

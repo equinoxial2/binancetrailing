@@ -5,7 +5,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from command_parser import CommandParsingError, ParsedOrder, parse_trade_command
+from microserveur._command_parser import CommandParsingError, ParsedOrder, parse_trade_command
 
 
 @pytest.mark.parametrize(

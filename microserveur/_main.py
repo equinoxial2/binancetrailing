@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from binance.client import Client
 from binance.exceptions import BinanceAPIException, BinanceRequestException
 
-from command_parser import CommandParsingError, ParsedOrder, parse_trade_command
+from microserveur._command_parser import CommandParsingError, ParsedOrder, parse_trade_command
 
 
 class Settings(BaseSettings):

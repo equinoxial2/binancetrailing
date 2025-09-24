@@ -18,6 +18,10 @@ class ParsedOrder:
     quantity: str
     price: Optional[str] = None
     time_in_force: Optional[str] = None
+    quote_asset: Optional[str] = None
+    quote: Optional[str] = None
+    callback: Optional[str] = None
+    activation_price: Optional[str] = None
 
     def dict(self) -> dict[str, Optional[str]]:
         return asdict(self)
@@ -68,7 +72,77 @@ ORDER_TYPE_KEYWORDS = {
     normalize_keyword(key): value for key, value in RAW_ORDER_TYPE_KEYWORDS.items()
 }
 
-ORDER_KEYWORDS = set(SIDE_KEYWORDS.keys()) | set(ORDER_TYPE_KEYWORDS.keys())
+RAW_CALLBACK_RATE_KEYWORDS = {
+    "callback",
+    "callback_rate",
+    "callbackrate",
+    "callback%",
+    "taux_callback",
+    "taux_de_callback",
+    "callback_pourcentage",
+}
+
+CALLBACK_RATE_KEYWORDS = {normalize_keyword(key) for key in RAW_CALLBACK_RATE_KEYWORDS}
+
+RAW_ACTIVATION_PRICE_KEYWORDS = {
+    "activation",
+    "activation_price",
+    "activationprice",
+    "prix_activation",
+    "prix_dactivation",
+    "activation_prix",
+    "trigger",
+    "trigger_price",
+    "triggerprice",
+    "prix_declenchement",
+    "prixdeclenchement",
+    "declenchement",
+}
+
+ACTIVATION_PRICE_KEYWORDS = {
+    normalize_keyword(key) for key in RAW_ACTIVATION_PRICE_KEYWORDS
+}
+
+ORDER_KEYWORDS = (
+    set(SIDE_KEYWORDS.keys())
+    | set(ORDER_TYPE_KEYWORDS.keys())
+    | CALLBACK_RATE_KEYWORDS
+    | ACTIVATION_PRICE_KEYWORDS
+)
+
+KNOWN_SYMBOL_SUFFIXES = {
+    "USDT",
+    "USDC",
+    "BUSD",
+    "TUSD",
+    "FDUSD",
+    "DAI",
+    "BTC",
+    "ETH",
+    "BNB",
+    "BIDR",
+    "EUR",
+    "GBP",
+    "TRY",
+    "BRL",
+    "AUD",
+    "PAXG",
+}
+
+
+def is_valid_candidate(candidate: str) -> bool:
+    return (
+        len(candidate) >= 5
+        and candidate.isalnum()
+        and any(candidate.endswith(suffix) for suffix in KNOWN_SYMBOL_SUFFIXES)
+    )
+
+
+def detect_quote_asset(symbol: str) -> Optional[str]:
+    for suffix in sorted(KNOWN_SYMBOL_SUFFIXES, key=len, reverse=True):
+        if symbol.endswith(suffix):
+            return suffix
+    return None
 
 
 def decimal_to_str(value: Decimal) -> str:
@@ -83,12 +157,16 @@ NUMBER_PATTERN = re.compile(r"(?<![A-Za-z0-9])[+-]?\d+(?:[.,]\d+)?(?![A-Za-z0-9]
 
 
 def extract_numbers(tokens: list[str]) -> list[Decimal]:
-    numbers = []
-    for token in tokens:
+    return [value for _, value in extract_numbers_with_indices(tokens)]
+
+
+def extract_numbers_with_indices(tokens: list[str]) -> list[tuple[int, Decimal]]:
+    numbers: list[tuple[int, Decimal]] = []
+    for index, token in enumerate(tokens):
         for match in NUMBER_PATTERN.finditer(token):
             normalized = match.group().replace(",", ".")
             try:
-                numbers.append(Decimal(normalized))
+                numbers.append((index, Decimal(normalized)))
             except InvalidOperation:
                 continue
     return numbers
@@ -108,7 +186,7 @@ def extract_symbol(raw_tokens: list[str], keyword_tokens: list[str]) -> Optional
         if not any(char.isalpha() for char in cleaned):
             continue
         candidate = cleaned.upper()
-        if len(candidate) >= 5:
+        if is_valid_candidate(candidate):
             return candidate
     for idx in range(len(cleaned_tokens) - 1):
         first = cleaned_tokens[idx]
@@ -124,10 +202,9 @@ def extract_symbol(raw_tokens: list[str], keyword_tokens: list[str]) -> Optional
             continue
         if not any(char.isalpha() for char in first) or not any(char.isalpha() for char in second):
             continue
-        if 3 <= len(first) <= 5 and 3 <= len(second) <= 5:
-            candidate = f"{first}{second}".upper()
-            if len(candidate) >= 5:
-                return candidate
+        candidate = f"{first}{second}".upper()
+        if is_valid_candidate(candidate):
+            return candidate
     return None
 
 
@@ -148,21 +225,52 @@ def parse_trade_command(command: str) -> ParsedOrder:
     if not symbol:
         raise CommandParsingError("Impossible de déterminer le symbole à trader.")
 
-    numbers = extract_numbers(raw_tokens)
-    if not numbers:
+    numbers_with_indices = extract_numbers_with_indices(raw_tokens)
+    if not numbers_with_indices:
         raise CommandParsingError("Impossible de déterminer la quantité à trader.")
 
-    quantity = numbers[0]
+    quantity_index, quantity = numbers_with_indices[0]
     if quantity <= 0:
         raise CommandParsingError("La quantité doit être supérieure à zéro.")
 
+    used_number_indices = {quantity_index}
+
     price: Optional[Decimal] = None
+    price_index: Optional[int] = None
     if order_type == "LIMIT":
-        if len(numbers) < 2:
+        if len(numbers_with_indices) < 2:
             raise CommandParsingError("Une commande limite nécessite un prix.")
-        price = numbers[1]
+        price_index, price = numbers_with_indices[1]
         if price <= 0:
             raise CommandParsingError("Le prix doit être supérieur à zéro.")
+        used_number_indices.add(price_index)
+
+    def find_number_after_keywords(keywords: set[str]) -> Optional[Decimal]:
+        for idx, keyword in enumerate(keyword_tokens):
+            if keyword not in keywords:
+                continue
+            for token_index, value in numbers_with_indices:
+                if token_index in used_number_indices:
+                    continue
+                if token_index >= idx:
+                    used_number_indices.add(token_index)
+                    return value
+        return None
+
+    callback_value = find_number_after_keywords(CALLBACK_RATE_KEYWORDS)
+    if callback_value is not None and callback_value <= 0:
+        raise CommandParsingError("Le callback doit être supérieur à zéro.")
+
+    activation_value = find_number_after_keywords(ACTIVATION_PRICE_KEYWORDS)
+    if activation_value is not None and activation_value <= 0:
+        raise CommandParsingError("Le prix d'activation doit être supérieur à zéro.")
+
+    callback_str = decimal_to_str(callback_value) if callback_value is not None else None
+    activation_str = (
+        decimal_to_str(activation_value) if activation_value is not None else None
+    )
+
+    quote_asset = detect_quote_asset(symbol)
 
     return ParsedOrder(
         side=side,
@@ -171,6 +279,10 @@ def parse_trade_command(command: str) -> ParsedOrder:
         quantity=decimal_to_str(quantity),
         price=decimal_to_str(price) if price is not None else None,
         time_in_force="GTC" if order_type == "LIMIT" else None,
+        quote_asset=quote_asset,
+        quote=quote_asset,
+        callback=callback_str,
+        activation_price=activation_str,
     )
 
 
